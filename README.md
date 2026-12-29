@@ -8,6 +8,10 @@
 
 ## Архитектура
 
+[Открыть интерактивную схему пайплайна](https://gizatullinden.github.io/cash-sales-automation/)
+
+На схеме можно открыть входы и результаты каждого этапа и сравнить первую загрузку, повтор того же набора, ошибку в CSV и пропуск запуска.
+
 ```mermaid
 flowchart LR
     G["generate_sales.py"] --> D["data/: CSV по кассам"]
@@ -37,6 +41,7 @@ flowchart LR
 | [data/](data/) | Семь примеров кассовых выгрузок |
 | [img/](img/) | Скриншоты двух расписаний и таблицы с данными |
 | [requirements.txt](requirements.txt) | Зафиксированная версия Psycopg |
+| [docs/index.html](docs/index.html) | Интерактивная архитектура на GitHub Pages |
 
 ## Быстрый старт
 

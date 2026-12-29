@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Интерактивная архитектура пакетной загрузки кассовых CSV в PostgreSQL.">
+  <title>Архитектура ETL-пайплайна кассовых продаж</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: #0b1118;
+      --panel: #111b26;
+      --panel-raised: #172433;
+      --text: #edf4fa;
+      --muted: #adc1d2;
+      --line: #304357;
+      --blue: #88cef8;
+      --amber: #ffce7e;
+      --teal: #72dfcb;
+      --violet: #c9b8ff;
+      --rose: #ffa8a7;
+      --sans: "Segoe UI", "Helvetica Neue", sans-serif;
+      --mono: "Cascadia Code", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      background: var(--background);
+      color: var(--text);
+      font: 16px/1.58 var(--sans);
+    }
+    a { color: var(--blue); text-underline-offset: .22em; }
+    a:hover { color: var(--text); }
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+    a:focus-visible, button:focus-visible {
+      outline: 3px solid var(--amber);
+      outline-offset: 4px;
+    }
+    code { font: .9em var(--mono); overflow-wrap: anywhere; }
+    .shell { max-width: 1280px; margin: auto; padding: 0 clamp(16px, 4vw, 48px) 42px; }
+    .hero {
+      background:
+        radial-gradient(ellipse at 82% 10%, #1b364c 0, transparent 56%),
+        linear-gradient(155deg, #121d2a, #0b1118 65%);
+      border-bottom: 1px solid var(--line);
+    }
+    .hero .shell { padding-top: 21px; padding-bottom: 36px; }
+    .context { margin: 0 0 22px; color: var(--muted); font-size: .86rem; }
+    .context a { color: inherit; }
+    h1, h2, h3 { margin: 0; line-height: 1.18; letter-spacing: -.025em; }
+    h1 { max-width: 1100px; font-size: clamp(2.35rem, 5vw, 4rem); }
+    h2 { font-size: clamp(1.35rem, 2.5vw, 1.75rem); }
+    h3 { font-size: 1.16rem; }
+    .intro { max-width: 790px; margin: 15px 0 0; color: var(--muted); }
+    main section { margin-top: 28px; }
+    .section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .legend { margin: 0; color: var(--muted); font-size: .82rem; }
+
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 20px;
+      padding: 0;
+      margin: 15px 0;
+      list-style: none;
+    }
+    .pipeline li { position: relative; }
+    .pipeline li:not(:last-child)::after {
+      content: "→";
+      position: absolute;
+      inset: 50% -18px auto auto;
+      width: 16px;
+      color: var(--muted);
+      text-align: center;
+      transform: translateY(-50%);
+    }
+    .node {
+      --stage: var(--blue);
+      width: 100%;
+      height: 100%;
+      min-height: 115px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 11px 12px;
+      border: 1px solid var(--line);
+      border-top: 2px solid var(--stage);
+      border-radius: 9px;
+      background: var(--panel);
+      text-align: left;
+      transition: background .16s, border-color .16s;
+    }
+    .node[data-stage="generator"] { --stage: var(--amber); }
+    .node[data-stage="files"] { --stage: var(--teal); }
+    .node[data-stage="database"] { --stage: var(--violet); }
+    .node:hover { background: var(--panel-raised); }
+    .node[aria-pressed="true"] { border-color: var(--stage); background: var(--panel-raised); }
+    .node.scenario-stage { box-shadow: inset 0 -3px 0 var(--amber); }
+    .node .stage { color: var(--stage); font: bold .72rem/1.2 var(--mono); }
+    .node .stage-name { font-weight: 690; line-height: 1.23; }
+    .node code { color: var(--muted); font-size: .72rem; }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: clamp(14px, 2vw, 20px);
+    }
+    .stage-detail { min-height: 220px; scroll-margin-top: 12px; }
+    .back-to-stages { display: none; }
+    .detail-grid {
+      display: grid;
+      grid-template-columns: minmax(0, .85fr) minmax(0, 1.35fr) minmax(0, .85fr);
+      gap: 14px 20px;
+      margin: 14px 0 0;
+    }
+    .detail-grid div { min-width: 0; }
+    .detail-grid dt { color: var(--blue); font-size: .78rem; font-weight: 700; }
+    .detail-grid dd { margin: 3px 0 0; }
+    .source { margin: 12px 0 0; font-size: .83rem; }
+    .schedule {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 13px;
+    }
+    .schedule p { margin: 5px 0 0; color: var(--muted); }
+    .schedule time { font: 750 1.23rem/1.15 var(--mono); color: var(--teal); margin-right: 6px; }
+    .schedule-note { margin: 9px 0 0; font-size: .87rem; color: var(--muted); }
+    .scenarios {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 0;
+    }
+    .scenario-button {
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: var(--panel);
+      font-size: .88rem;
+      padding: 7px 12px;
+    }
+    .scenario-button:hover { background: var(--panel-raised); }
+    .scenario-button[aria-pressed="true"] { color: var(--amber); border-color: var(--amber); background: var(--panel-raised); }
+    .scenario-detail .detail-grid { grid-template-columns: minmax(0, .8fr) minmax(0, 1.35fr); }
+    .scenario-detail dd strong { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .scenario-detail[data-case-panel="invalid"] h3 { color: var(--rose); }
+    footer { border-top: 1px solid var(--line); margin-top: 26px; padding-top: 15px; color: var(--muted); font-size: .86rem; }
+
+    @media (max-width: 1000px) {
+      .pipeline { gap: 13px; }
+      .pipeline li:not(:last-child)::after { right: -13px; }
+      .node { padding: 10px 8px; }
+    }
+    @media (max-width: 900px) {
+      .pipeline { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+      .pipeline li:nth-child(3)::after { display: none; }
+      .node { min-height: 102px; padding: 9px; }
+      .detail-grid { grid-template-columns: 1fr; gap: 10px; }
+      .stage-detail { min-height: 0; }
+      .back-to-stages { display: inline-block; margin-top: 12px; font-size: .85rem; }
+    }
+    @media (max-width: 470px) {
+      .section-heading { display: block; }
+      .pipeline { grid-template-columns: 1fr; gap: 16px; }
+      .pipeline li:not(:last-child)::after {
+        display: block;
+        content: "↓";
+        inset: auto auto -18px 27px;
+        transform: none;
+        line-height: 16px;
+      }
+      .node { min-height: 66px; display: grid; grid-template-columns: 5.3em 1fr; row-gap: 2px; padding: 9px 11px; }
+      .node .stage { grid-row: span 2; align-self: center; }
+      .node code { grid-column: 2; }
+      .schedule, .scenario-detail .detail-grid { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="shell">
+      <p class="context"><a href="https://github.com/gizatullinden/cash-sales-automation#readme">README проекта</a> <span aria-hidden="true">/</span> Архитектура</p>
+      <h1>Пакетный ETL кассовых продаж</h1>
+      <p class="intro">Генератор имитирует кассовую систему. Загрузчик извлекает позиции из CSV, проверяет и преобразует их, затем сохраняет в PostgreSQL. В демонстрационной конфигурации три магазина, семь касс и 28 позиций за запуск.</p>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section aria-labelledby="pipeline-heading">
+      <div class="section-heading">
+        <h2 id="pipeline-heading">Поток данных</h2>
+        <p class="legend">Выберите этап, чтобы увидеть его вход, обработку и результат.</p>
+      </div>
+      <ol class="pipeline" aria-label="Последовательность обработки">
+        <li><button type="button" class="node" data-stage="generator" aria-controls="stage-generator" aria-pressed="false"><span class="stage">ИСТОЧНИК</span><span class="stage-name">Генератор</span><code>generate_sales.py</code></button></li>
+        <li><button type="button" class="node" data-stage="files" aria-controls="stage-files" aria-pressed="false"><span class="stage">ФАЙЛЫ</span><span class="stage-name">Кассовые CSV</span><code>data/11_2.csv</code></button></li>
+        <li><button type="button" class="node" data-stage="extract" aria-controls="stage-extract" aria-pressed="true"><span class="stage">E · EXTRACT</span><span class="stage-name">Извлечение</span><code>prepare_sales()</code></button></li>
+        <li><button type="button" class="node" data-stage="transform" aria-controls="stage-transform" aria-pressed="false"><span class="stage">T · TRANSFORM</span><span class="stage-name">Преобразование</span><code>read_sales_file()</code></button></li>
+        <li><button type="button" class="node" data-stage="load" aria-controls="stage-load" aria-pressed="false"><span class="stage">L · LOAD</span><span class="stage-name">Загрузка</span><code>executemany()</code></button></li>
+        <li><button type="button" class="node" data-stage="database" aria-controls="stage-database" aria-pressed="false"><span class="stage">ХРАНИЛИЩЕ</span><span class="stage-name">PostgreSQL</span><code>public.sales</code></button></li>
+      </ol>
+
+      <div class="panel stage-detail" id="stage-details" aria-live="polite">
+        <article id="stage-generator" data-stage-panel="generator" hidden>
+          <h3>Генератор имитирует кассовую систему</h3>
+          <dl class="detail-grid">
+            <div><dt>Вход</dt><dd><code>shop_count</code>, настройки касс, каталог товаров и дата запуска.</dd></div>
+            <div><dt>Обработка</dt><dd>Для каждой кассы формирует чеки и позиции. Сначала полностью записывает временный файл, затем заменяет им итоговый CSV.</dd></div>
+            <div><dt>Результат</dt><dd>Одна готовая выгрузка на кассу. Генератор является источником учебных данных.</dd></div>
+          </dl>
+          <p class="source"><a href="https://github.com/gizatullinden/cash-sales-automation/blob/master/generate_sales.py#L34">Исходник generate_sales.py</a></p>
+        </article>
+        <article id="stage-files" data-stage-panel="files" hidden>
+          <h3>Файлы связывают два скрипта</h3>
+          <dl class="detail-grid">
+            <div><dt>Имя</dt><dd><code>11_2.csv</code> означает магазин 11 и кассу 2.</dd></div>
+            <div><dt>Содержимое</dt><dd>UTF‑8 с запятыми. Поля <code>doc_id</code>, <code>item</code>, <code>category</code>, <code>amount</code>, <code>price</code> и <code>discount</code>.</dd></div>
+            <div><dt>Состояние</dt><dd>В <code>data/</code> лежит последняя опубликованная выгрузка каждой кассы.</dd></div>
+          </dl>
+          <p class="source"><a href="https://github.com/gizatullinden/cash-sales-automation/blob/master/data/11_2.csv">Пример 11_2.csv</a></p>
+        </article>
+        <article id="stage-extract" data-stage-panel="extract">
+          <h3>Извлечение начинается с отбора CSV</h3>
+          <dl class="detail-grid">
+            <div><dt>Вход</dt><dd>Файлы в папке <code>data/</code> рядом со скриптом.</dd></div>
+            <div><dt>Обработка</dt><dd>Шаблон имени пропускает только файлы вида <code>11_2.csv</code>. CSV читаются по строкам. Папки и посторонние имена отбрасываются.</dd></div>
+            <div><dt>Результат</dt><dd>Поля строки из CSV и номера магазина и кассы из имени файла.</dd></div>
+          </dl>
+          <p class="source"><a href="https://github.com/gizatullinden/cash-sales-automation/blob/master/load_sales.py#L97">Отбор файлов в prepare_sales()</a></p>
+        </article>
+        <article id="stage-transform" data-stage-panel="transform" hidden>
+          <h3>Преобразование готовит позиции для PostgreSQL</h3>
+          <dl class="detail-grid">
+            <div><dt>Вход</dt><dd>Поля CSV прочитаны как строки.</dd></div>
+            <div><dt>Обработка</dt><dd>Проверяет заголовок и поля. Преобразует количество в <code>int</code>, деньги в <code>Decimal</code>, проверяет диапазон <code>NUMERIC(12, 2)</code>. Нумерует позиции внутри каждого чека.</dd></div>
+            <div><dt>Результат</dt><dd>Кортеж из девяти значений для каждой позиции. Ошибка сообщает файл и строку, когда их можно определить.</dd></div>
+          </dl>
+          <p class="source"><a href="https://github.com/gizatullinden/cash-sales-automation/blob/master/load_sales.py#L49">Чтение и подготовка строки</a></p>
+        </article>
+        <article id="stage-load" data-stage-panel="load" hidden>
+          <h3>Загрузка сохраняет весь пакет одной транзакцией</h3>
+          <dl class="detail-grid">
+            <div><dt>Вход</dt><dd>Подготовленные кортежи всех выбранных файлов.</dd></div>
+            <div><dt>Обработка</dt><dd>Psycopg выполняет параметризованный <code>INSERT</code>. <code>ON CONFLICT (doc_id, line_num) DO NOTHING</code> пропускает уже загруженные позиции. Сбой вставки откатывает пакет.</dd></div>
+            <div><dt>Результат</dt><dd>Число вставленных и уже загруженных позиций. Подключение использует <code>pgpass.conf</code> в профиле Windows.</dd></div>
+          </dl>
+          <p class="source"><a href="https://github.com/gizatullinden/cash-sales-automation/blob/master/load_sales.py#L198">Транзакция и executemany()</a></p>
+        </article>
+        <article id="stage-database" data-stage-panel="database" hidden>
+          <h3>Таблица хранит товарные позиции чеков</h3>
+          <dl class="detail-grid">
+            <div><dt>Таблица</dt><dd><code>cash_sales.public.sales</code>.</dd></div>
+            <div><dt>Одна запись</dt><dd>Товарная позиция с магазином, кассой, чеком, категорией, количеством, ценой и скидкой. <code>sale_id</code> назначается при вставке.</dd></div>
+            <div><dt>Уникальность</dt><dd><code>doc_id</code> общий для всех позиций чека. Уникальна пара <code>(doc_id, line_num)</code>.</dd></div>
+          </dl>
+          <p class="source"><a href="https://github.com/gizatullinden/cash-sales-automation/blob/master/sql/01_create_sales.sql">SQL-схема таблицы</a></p>
+        </article>
+        <a class="back-to-stages" href="#pipeline-heading">Вернуться к этапам</a>
+      </div>
+    </section>
+
+    <section aria-labelledby="schedule-heading">
+      <h2 id="schedule-heading">Расписание в Windows</h2>
+      <div class="schedule">
+        <div class="panel"><h3><time datetime="21:00">21:00</time> Генерация</h3><p>Понедельник–суббота · <code>generate_sales.py</code></p></div>
+        <div class="panel"><h3><time datetime="21:15">21:15</time> Загрузка</h3><p>Каждый день · <code>load_sales.py</code> через <code>.venv</code></p></div>
+      </div>
+      <p class="schedule-note">Две независимые задачи. Загрузчик читает готовые файлы, доступные к моменту его запуска.</p>
+    </section>
+
+    <section aria-labelledby="scenario-heading">
+      <div class="section-heading">
+        <h2 id="scenario-heading">Сценарии запуска</h2>
+        <p class="legend">Жёлтая линия отмечает этапы, которые затрагивает сценарий.</p>
+      </div>
+      <div class="scenarios" role="group" aria-label="Выбор сценария">
+        <button type="button" class="scenario-button" data-case="first" aria-controls="case-first" aria-pressed="true">Первая загрузка</button>
+        <button type="button" class="scenario-button" data-case="repeat" aria-controls="case-repeat" aria-pressed="false">Повтор тех же файлов</button>
+        <button type="button" class="scenario-button" data-case="invalid" aria-controls="case-invalid" aria-pressed="false">Ошибка в CSV</button>
+        <button type="button" class="scenario-button" data-case="missed" aria-controls="case-missed" aria-pressed="false">Пропущена загрузка</button>
+      </div>
+      <div class="panel scenario-detail" aria-live="polite">
+        <article id="case-first" data-case-panel="first">
+          <h3>Первый прогон на пустой базе</h3>
+          <dl class="detail-grid"><div><dt>Результат теста</dt><dd><strong>7 CSV · 28 вставлено</strong></dd></div><div><dt>Что произошло</dt><dd>Загрузчик подготовил все позиции и зафиксировал их одной транзакцией.</dd></div></dl>
+        </article>
+        <article id="case-repeat" data-case-panel="repeat" hidden>
+          <h3>Повтор на том же наборе файлов</h3>
+          <dl class="detail-grid"><div><dt>Результат теста</dt><dd><strong>0 вставлено · 28 осталось</strong></dd></div><div><dt>Что произошло</dt><dd>Каждая пара <code>(doc_id, line_num)</code> уже была в таблице. PostgreSQL пропустил эти вставки.</dd></div></dl>
+        </article>
+        <article id="case-invalid" data-case-panel="invalid" hidden>
+          <h3>Цена не помещается в денежный столбец</h3>
+          <dl class="detail-grid"><div><dt>Результат теста</dt><dd><strong>Код 1 · пакет не записан</strong></dd></div><div><dt>Что произошло</dt><dd>Проверка суммы остановила запуск до подключения. В выводе указаны файл, строка и поле <code>price</code>.</dd></div></dl>
+        </article>
+        <article id="case-missed" data-case-panel="missed" hidden>
+          <h3>Загрузчик пропустил запланированный запуск</h3>
+          <dl class="detail-grid"><div><dt>Ограничение</dt><dd>В <code>data/</code> хранится последняя выгрузка кассы.</dd></div><div><dt>Что может произойти</dt><dd>Следующая генерация заменит CSV с тем же именем. Если прежний файл не загружен, автоматическая очередь его не восстановит.</dd></div></dl>
+        </article>
+      </div>
+    </section>
+
+    <footer><a href="https://github.com/gizatullinden/cash-sales-automation#быстрый-старт">Развёртывание проекта</a></footer>
+  </main>
+
+  <script>
+    const stageButtons = [...document.querySelectorAll("button[data-stage]")];
+    const stagePanels = [...document.querySelectorAll("[data-stage-panel]")];
+    const stageDetails = document.getElementById("stage-details");
+    const compactLayout = window.matchMedia("(max-width: 900px)");
+    const caseButtons = [...document.querySelectorAll("button[data-case]")];
+    const casePanels = [...document.querySelectorAll("[data-case-panel]")];
+    const affectedStages = {
+      first: ["generator", "files", "extract", "transform", "load", "database"],
+      repeat: ["load", "database"],
+      invalid: ["transform"],
+      missed: ["files", "load"]
+    };
+
+    for (const button of stageButtons) {
+      button.addEventListener("click", () => {
+        const stage = button.dataset.stage;
+        for (const candidate of stageButtons) {
+          candidate.setAttribute("aria-pressed", String(candidate === button));
+        }
+        for (const panel of stagePanels) {
+          panel.hidden = panel.dataset.stagePanel !== stage;
+        }
+        if (compactLayout.matches) stageDetails.scrollIntoView({block: "start"});
+      });
+    }
+
+    for (const button of caseButtons) {
+      button.addEventListener("click", () => {
+        const scenario = button.dataset.case;
+        for (const candidate of caseButtons) {
+          candidate.setAttribute("aria-pressed", String(candidate === button));
+        }
+        for (const panel of casePanels) {
+          panel.hidden = panel.dataset.casePanel !== scenario;
+        }
+        for (const stage of stageButtons) {
+          stage.classList.toggle("scenario-stage", affectedStages[scenario].includes(stage.dataset.stage));
+        }
+      });
+    }
+    caseButtons.find(button => button.getAttribute("aria-pressed") === "true").click();
+  </script>
+</body>
+</html>
